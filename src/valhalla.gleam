@@ -1388,6 +1388,7 @@ pub fn main() {
         let gameswon = calc_games_won(name)
         let mostplayed = calc_most_played(name)
         let mostwon = calc_most_won(name)
+        let winpercentbyplayercount = calc_win_percent_by_player_count(name)
         let player_stats_json =
           json.object([
             #("user", json.string(name)),
@@ -1396,6 +1397,7 @@ pub fn main() {
             #("mostplayed", json.string(mostplayed)),
             #("mostwon", json.string(mostwon)),
             #("location", json.string(location)),
+            #("winpercentbyplayercount", winpercentbyplayercount),
           ])
 
         json.to_string_tree(player_stats_json)
@@ -2853,6 +2855,72 @@ pub fn calc_most_won(name) {
     })
     |> fn(result) { result.0 }
   most_wongame
+}
+
+pub fn calc_win_percent_by_player_count(name: String) -> json.Json {
+  let assert Ok(conn) = sqlight.open("tracker.db")
+  let sql =
+    "WITH user_games AS (
+      SELECT
+        CASE WHEN winnerName = ? THEN 1 ELSE 0 END AS won,
+        (CASE WHEN winnerName IS NOT NULL AND winnerName != '' THEN 1 ELSE 0 END
+          + CASE WHEN secondName IS NOT NULL AND secondName != '' THEN 1 ELSE 0 END
+          + CASE WHEN thirdName IS NOT NULL AND thirdName != '' THEN 1 ELSE 0 END
+          + CASE WHEN fourthName IS NOT NULL AND fourthName != '' THEN 1 ELSE 0 END
+          + CASE WHEN fifthName IS NOT NULL AND fifthName != '' THEN 1 ELSE 0 END
+          + CASE WHEN sixthName IS NOT NULL AND sixthName != '' THEN 1 ELSE 0 END
+          + CASE WHEN seventhName IS NOT NULL AND seventhName != '' THEN 1 ELSE 0 END
+        ) AS player_count
+      FROM gameRecord
+      WHERE ? IN (
+        winnerName, secondName, thirdName,
+        fourthName, fifthName, sixthName, seventhName
+      )
+    )
+    SELECT
+      CASE WHEN player_count >= 5 THEN 5 ELSE player_count END AS bucket,
+      COUNT(*) AS games,
+      SUM(won) AS wins
+    FROM user_games
+    WHERE player_count >= 2
+    GROUP BY bucket;"
+
+  let row_decoder = {
+    use bucket <- decode.field(0, decode.int)
+    use games <- decode.field(1, decode.int)
+    use wins <- decode.field(2, decode.int)
+    decode.success(#(bucket, #(games, wins)))
+  }
+
+  let assert Ok(rows) =
+    sqlight.query(
+      sql,
+      on: conn,
+      with: [sqlight.text(name), sqlight.text(name)],
+      expecting: row_decoder,
+    )
+  let _ = sqlight.close(conn)
+
+  let counts = dict.from_list(rows)
+  [#(2, "2"), #(3, "3"), #(4, "4"), #(5, "5+")]
+  |> list.map(fn(bucket) {
+    let #(key, label) = bucket
+    let #(games, wins) = case dict.get(counts, key) {
+      Ok(counts) -> counts
+      Error(_) -> #(0, 0)
+    }
+    let winpercent = case games {
+      0 -> 0.0
+      _ -> int.to_float(wins) /. int.to_float(games) *. 100.0
+    }
+    json.object([
+      #("playercount", json.string(label)),
+      #("games", json.int(games)),
+      #("wins", json.int(wins)),
+      #("winpercent", json.float(winpercent)),
+    ])
+  })
+  |> json.preprocessed_array
 }
 
 pub fn find_unique_names(name) {
