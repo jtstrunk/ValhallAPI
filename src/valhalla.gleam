@@ -68,6 +68,7 @@ pub type GameStats {
     winpercent: List(WinPercent),
     wincount: List(WinCount),
     playcount: List(WinCount),
+    winpercentbyplayercount: json.Json,
   )
 }
 
@@ -1000,6 +1001,7 @@ pub fn game_stats_encoder(stats: GameStats) -> json.Json {
     #("winpercent", json.array(stats.winpercent, of: user_stat_encoder)),
     #("wincounts", json.array(stats.wincount, of: win_count_encoder)),
     #("playcounts", json.array(stats.playcount, of: win_count_encoder)),
+    #("winpercentbyplayercount", stats.winpercentbyplayercount),
   ])
 }
 
@@ -1965,6 +1967,8 @@ pub fn main() {
         let winpercent = get_highest_win_percentage(gamename)
         let wincount = get_win_count(gamename)
         let mostplays = get_most_plays(gamename)
+        let winpercentbyplayercount =
+          calc_game_win_percent_by_player_count(user, gamename)
         let result =
           GameStats(
             gameplaycount: playcount,
@@ -1973,6 +1977,7 @@ pub fn main() {
             winpercent: winpercent,
             wincount: wincount,
             playcount: mostplays,
+            winpercentbyplayercount: winpercentbyplayercount,
           )
 
         game_stats_encoder(result)
@@ -2857,7 +2862,12 @@ pub fn calc_most_won(name) {
   most_wongame
 }
 
-pub fn calc_win_percent_by_player_count(name: String) -> json.Json {
+// Returns #(player_count, games, wins) for every player count the user has played,
+// optionally limited to a single game.
+fn query_user_results_by_player_count(
+  name: String,
+  gamename: option.Option(String),
+) -> List(#(Int, Int, Int)) {
   let assert Ok(conn) = sqlight.open("tracker.db")
   let sql =
     "WITH user_games AS (
@@ -2876,39 +2886,35 @@ pub fn calc_win_percent_by_player_count(name: String) -> json.Json {
         winnerName, secondName, thirdName,
         fourthName, fifthName, sixthName, seventhName
       )
+      AND (? IS NULL OR gameName = ?)
     )
-    SELECT
-      CASE WHEN player_count >= 5 THEN 5 ELSE player_count END AS bucket,
-      COUNT(*) AS games,
-      SUM(won) AS wins
+    SELECT player_count, COUNT(*) AS games, SUM(won) AS wins
     FROM user_games
-    WHERE player_count >= 2
-    GROUP BY bucket;"
+    GROUP BY player_count;"
 
   let row_decoder = {
-    use bucket <- decode.field(0, decode.int)
+    use player_count <- decode.field(0, decode.int)
     use games <- decode.field(1, decode.int)
     use wins <- decode.field(2, decode.int)
-    decode.success(#(bucket, #(games, wins)))
+    decode.success(#(player_count, games, wins))
   }
 
+  let game_param = sqlight.nullable(sqlight.text, gamename)
   let assert Ok(rows) =
     sqlight.query(
       sql,
       on: conn,
-      with: [sqlight.text(name), sqlight.text(name)],
+      with: [sqlight.text(name), sqlight.text(name), game_param, game_param],
       expecting: row_decoder,
     )
   let _ = sqlight.close(conn)
+  rows
+}
 
-  let counts = dict.from_list(rows)
-  [#(2, "2"), #(3, "3"), #(4, "4"), #(5, "5+")]
+fn win_percent_buckets_json(buckets: List(#(String, Int, Int))) -> json.Json {
+  buckets
   |> list.map(fn(bucket) {
-    let #(key, label) = bucket
-    let #(games, wins) = case dict.get(counts, key) {
-      Ok(counts) -> counts
-      Error(_) -> #(0, 0)
-    }
+    let #(label, games, wins) = bucket
     let winpercent = case games {
       0 -> 0.0
       _ -> int.to_float(wins) /. int.to_float(games) *. 100.0
@@ -2921,6 +2927,75 @@ pub fn calc_win_percent_by_player_count(name: String) -> json.Json {
     ])
   })
   |> json.preprocessed_array
+}
+
+pub fn calc_win_percent_by_player_count(name: String) -> json.Json {
+  let totals =
+    query_user_results_by_player_count(name, option.None)
+    |> list.filter(fn(row) { row.0 >= 2 })
+    |> list.fold(dict.new(), fn(acc, row) {
+      let #(player_count, games, wins) = row
+      let key = int.min(player_count, 5)
+      let #(prev_games, prev_wins) = case dict.get(acc, key) {
+        Ok(totals) -> totals
+        Error(_) -> #(0, 0)
+      }
+      dict.insert(acc, key, #(prev_games + games, prev_wins + wins))
+    })
+
+  [#(2, "2"), #(3, "3"), #(4, "4"), #(5, "5+")]
+  |> list.map(fn(bucket) {
+    let #(key, label) = bucket
+    let #(games, wins) = case dict.get(totals, key) {
+      Ok(totals) -> totals
+      Error(_) -> #(0, 0)
+    }
+    #(label, games, wins)
+  })
+  |> win_percent_buckets_json
+}
+
+pub fn calc_game_win_percent_by_player_count(
+  name: String,
+  gamename: String,
+) -> json.Json {
+  let rows = query_user_results_by_player_count(name, option.Some(gamename))
+  let counts =
+    rows
+    |> list.map(fn(row) { #(row.0, #(row.1, row.2)) })
+    |> dict.from_list
+
+  let assert Ok(conn) = sqlight.open("tracker.db")
+  let range_decoder = {
+    use minimum <- decode.field(0, decode.int)
+    use maximum <- decode.field(1, decode.int)
+    decode.success(#(minimum, maximum))
+  }
+  let assert Ok(ranges) =
+    sqlight.query(
+      "SELECT MinimumPlayerCount, MaximumPlayerCount FROM supportedGames WHERE GameName = ?;",
+      on: conn,
+      with: [sqlight.text(gamename)],
+      expecting: range_decoder,
+    )
+  let _ = sqlight.close(conn)
+
+  let supported_counts = case ranges {
+    [#(minimum, maximum), ..] -> list.range(minimum, maximum)
+    [] -> []
+  }
+
+  list.append(supported_counts, dict.keys(counts))
+  |> list.unique
+  |> list.sort(int.compare)
+  |> list.map(fn(player_count) {
+    let #(games, wins) = case dict.get(counts, player_count) {
+      Ok(totals) -> totals
+      Error(_) -> #(0, 0)
+    }
+    #(int.to_string(player_count), games, wins)
+  })
+  |> win_percent_buckets_json
 }
 
 pub fn find_unique_names(name) {
