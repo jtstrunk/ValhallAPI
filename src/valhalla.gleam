@@ -41,6 +41,7 @@ pub type GameRecord {
     winningteam: option.Option(String),
     secondteam: option.Option(String),
     date: String,
+    postername: option.Option(String),
   )
 }
 
@@ -309,6 +310,7 @@ pub fn games_row_decoder() {
   use wincondition <- decode.field(18, decode.optional(decode.string))
   use winningteam <- decode.field(19, decode.optional(decode.string))
   use secondteam <- decode.field(20, decode.optional(decode.string))
+  use postername <- decode.field(21, decode.optional(decode.string))
 
   decode.success(GameRecord(
     gameid,
@@ -332,6 +334,7 @@ pub fn games_row_decoder() {
     winningteam,
     secondteam,
     date,
+    postername,
   ))
 }
 
@@ -884,6 +887,10 @@ pub fn games_row_encoder(record: GameRecord) -> json.Json {
   json.object([
     #("gameid", json.int(record.gameid)),
     #("posterid", json.int(record.posterid)),
+    #(
+      "postername",
+      record.postername |> option.map(json.string) |> option.unwrap(json.null()),
+    ),
     #("gamename", json.string(record.gamename)),
     #("winnername", json.string(record.winnername)),
     #("winnerscore", json.int(record.winnerscore)),
@@ -1241,8 +1248,9 @@ pub fn main() {
         let limit = 12
         let assert Ok(conn) = sqlight.open("tracker.db")
         let sql =
-          "SELECT * FROM gameRecord WHERE winnerName = ? OR secondName = ? OR thirdName = ? OR fourthName = ? 
-          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameID DESC LIMIT ? OFFSET ?;"
+          "SELECT gameRecord.*, users.username FROM gameRecord LEFT JOIN users ON users.id = gameRecord.posterID
+          WHERE winnerName = ? OR secondName = ? OR thirdName = ? OR fourthName = ? 
+          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameRecord.gameID DESC LIMIT ? OFFSET ?;"
 
         let assert Ok(rows) =
           sqlight.query(
@@ -1283,8 +1291,9 @@ pub fn main() {
         let limit = 12
         let assert Ok(conn) = sqlight.open("tracker.db")
         let sql =
-          "SELECT * FROM gameRecord WHERE winnerName = ? OR secondName = ? OR thirdName = ? OR fourthName = ? 
-          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameID DESC LIMIT ? OFFSET ?;"
+          "SELECT gameRecord.*, users.username FROM gameRecord LEFT JOIN users ON users.id = gameRecord.posterID
+          WHERE winnerName = ? OR secondName = ? OR thirdName = ? OR fourthName = ? 
+          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameRecord.gameID DESC LIMIT ? OFFSET ?;"
 
         let assert Ok(rows) =
           sqlight.query(
@@ -1352,9 +1361,10 @@ pub fn main() {
           )
 
         let sql =
-          "SELECT * FROM gameRecord WHERE (winnerName = ? OR secondName = ?
+          "SELECT gameRecord.*, users.username FROM gameRecord LEFT JOIN users ON users.id = gameRecord.posterID
+          WHERE (winnerName = ? OR secondName = ?
           OR thirdName = ? OR fourthName = ? OR fifthName = ? OR sixthName = ? 
-          OR seventhName = ?) AND date <= ? AND date >= ? ORDER BY gameID;"
+          OR seventhName = ?) AND gameRecord.date <= ? AND gameRecord.date >= ? ORDER BY gameRecord.gameID;"
 
         let all_rows = following_games(users, firstdate, lastdate, conn, sql)
         let combinedgames = list.append(all_rows, rows)
@@ -3149,6 +3159,7 @@ fn following_games_recursive(
           sql,
           on: conn,
           with: [
+            sqlight.text(head),
             sqlight.text(head),
             sqlight.text(head),
             sqlight.text(head),
