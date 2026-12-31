@@ -1211,7 +1211,7 @@ pub fn main() {
         let assert Ok(conn) = sqlight.open("tracker.db")
         let sql =
           "SELECT * FROM gameRecord WHERE winnerName = ? OR secondName = ? OR thirdName = ? 
-          OR fourthName = ? OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameID DESC;"
+          OR fourthName = ? OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY date DESC, gameID DESC;"
 
         let assert Ok(rows) =
           sqlight.query(
@@ -1250,7 +1250,7 @@ pub fn main() {
         let sql =
           "SELECT gameRecord.*, users.username FROM gameRecord LEFT JOIN users ON users.id = gameRecord.posterID
           WHERE winnerName = ? OR secondName = ? OR thirdName = ? OR fourthName = ? 
-          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameRecord.gameID DESC LIMIT ? OFFSET ?;"
+          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameRecord.date DESC, gameRecord.gameID DESC LIMIT ? OFFSET ?;"
 
         let assert Ok(rows) =
           sqlight.query(
@@ -1293,7 +1293,7 @@ pub fn main() {
         let sql =
           "SELECT gameRecord.*, users.username FROM gameRecord LEFT JOIN users ON users.id = gameRecord.posterID
           WHERE winnerName = ? OR secondName = ? OR thirdName = ? OR fourthName = ? 
-          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameRecord.gameID DESC LIMIT ? OFFSET ?;"
+          OR fifthName = ? OR sixthName = ? OR seventhName = ? ORDER BY gameRecord.date DESC, gameRecord.gameID DESC LIMIT ? OFFSET ?;"
 
         let assert Ok(rows) =
           sqlight.query(
@@ -1364,7 +1364,7 @@ pub fn main() {
           "SELECT gameRecord.*, users.username FROM gameRecord LEFT JOIN users ON users.id = gameRecord.posterID
           WHERE (winnerName = ? OR secondName = ?
           OR thirdName = ? OR fourthName = ? OR fifthName = ? OR sixthName = ? 
-          OR seventhName = ?) AND gameRecord.date <= ? AND gameRecord.date >= ? ORDER BY gameRecord.gameID;"
+          OR seventhName = ?) AND gameRecord.date <= ? AND gameRecord.date >= ? ORDER BY gameRecord.date DESC, gameRecord.gameID DESC;"
 
         let all_rows = following_games(users, firstdate, lastdate, conn, sql)
         let combinedgames = list.append(all_rows, rows)
@@ -1374,7 +1374,10 @@ pub fn main() {
             dict.insert(acc, game.gameid, game)
           })
           |> dict.values
-          |> list.sort(by: fn(a, b) { int.compare(b.gameid, a.gameid) })
+          |> list.sort(by: fn(a, b) {
+            string.compare(b.date, a.date)
+            |> order.lazy_break_tie(fn() { int.compare(b.gameid, a.gameid) })
+          })
         let json = list.map(new_rows, games_row_encoder)
         let gamejson = json.preprocessed_array(json)
 
